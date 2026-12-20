@@ -1,4 +1,3 @@
 {
-  "functions": { "api/*.js": { "maxDuration": 60 } },
-  "rewrites": []
+  "functions": { "api/*.js": { "maxDuration": 60 } }
 }
