@@ -1,0 +1,289 @@
+/* Paper Forge proxy.
+ *
+ * Holds one Gemini key so a student never sees one. Two fixed operations, no
+ * arbitrary model, no arbitrary URL, no pass-through of a caller's prompt.
+ *
+ * POST /api/mark    { image, questions[], subject, chapter, fixNote? }
+ * POST /api/scheme  { image }
+ * GET  /health
+ *
+ * The prompt template below is the same one in the app's assets/extract.js.
+ * If you change one, change both.
+ */
+'use strict';
+
+const http = require('http');
+
+const PORT = process.env.PORT || 8080;
+const KEY = process.env.GEMINI_API_KEY || '';
+const MODEL = 'gemini-flash-lite-latest';
+const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/';
+
+/* Hard caps. These are the release gates, not tuning knobs. */
+const MAX_BODY_BYTES = 6 * 1024 * 1024;      // whole request
+const MAX_IMAGE_CHARS = 4500000;              // base64 image, about 3.3 MB of pixels
+const MAX_QUESTIONS = 30;
+const MAX_QUESTION_CHARS = 900;
+const MAX_SCHEME_CHARS = 1600;
+const MAX_FIX_NOTE = 500;
+const PER_IP_PER_HOUR = 25;
+const PER_IP_PER_DAY = 60;
+const GLOBAL_PER_DAY = 250;
+const UPSTREAM_TIMEOUT_MS = 100000;
+
+const ORIGINS = [
+  'https://shivangandhi777-source.github.io',
+  'http://localhost:8080',
+  'http://localhost:8099'
+];
+
+const hits = new Map();   // ip -> [timestamps]
+let dayKey = '';
+let dayCount = 0;
+
+function today() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function cors(res, origin) {
+  if (origin && ORIGINS.indexOf(origin) >= 0) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Max-Age', '86400');
+}
+
+function send(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
+function ipOf(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  return (fwd ? String(fwd).split(',')[0] : req.socket.remoteAddress || 'unknown').trim();
+}
+
+function rateOk(ip) {
+  const now = Date.now();
+  const hourAgo = now - 3600000;
+  const list = (hits.get(ip) || []).filter(t => t > now - 86400000);
+  const lastHour = list.filter(t => t > hourAgo).length;
+  if (lastHour >= PER_IP_PER_HOUR) return { ok: false, why: 'hour', limit: PER_IP_PER_HOUR };
+  if (list.length >= PER_IP_PER_DAY) return { ok: false, why: 'day', limit: PER_IP_PER_DAY };
+  list.push(now);
+  hits.set(ip, list);
+  if (hits.size > 5000) hits.clear();
+  return { ok: true };
+}
+
+function globalOk() {
+  const t = today();
+  if (t !== dayKey) { dayKey = t; dayCount = 0; }
+  if (dayCount >= GLOBAL_PER_DAY) return false;
+  dayCount += 1;
+  return true;
+}
+
+/* ---------- prompts, kept in step with assets/extract.js ---------- */
+
+function schemeText(q) {
+  const lines = [];
+  lines.push('Question ' + q.number + ' (' + q.marks + ' marks): ' + q.text);
+  if (q.scheme && String(q.scheme).trim()) {
+    lines.push('Marking scheme, as the teacher splits it:');
+    lines.push(String(q.scheme).trim());
+  } else {
+    lines.push('No scheme given. Split the marks the way a CBSE examiner would: each distinct step, formula or result worth its own marks.');
+  }
+  return lines.join('\n');
+}
+
+function markPrompt(body) {
+  const head = [
+    'You are an experienced CBSE examiner marking a student\'s handwritten answer sheet.',
+    'Mark strictly against the scheme given. Award step marks, method marks and the final-answer mark the way a CBSE examiner would, including marks for a correct method that ends in an arithmetic slip.',
+    body.subject ? 'Subject: ' + body.subject + '.' : '',
+    body.chapter ? 'Chapter: ' + body.chapter + '.' : '',
+    body.pageNote ? String(body.pageNote).slice(0, 300) : '',
+    'The paper:',
+    body.questions.map(schemeText).join('\n\n'),
+    'Return JSON only, in exactly this shape:',
+    '{"questions":[{"number":"Q1","text":"the question, short","box":{"x":0.08,"y":0.22,"w":0.84,"h":0.12},',
+    '"steps":[{"label":"Step 1","text":"what the student actually wrote for this step, briefly","verdict":"correct|partial|wrong|missing",',
+    '"marksAwarded":1,"marksTotal":1,"concept":"the sub-topic this step tests","note":"one short sentence on why the mark was kept or lost"}]}],"notes":"one line on the paper overall"}',
+    'Rules:',
+    '- Read the handwriting. If a word is genuinely illegible, say so in that step\'s note rather than guessing a different number.',
+    '- Mark only what is visible in this image. If a question\'s answer is not in this image at all, leave that question out of your reply entirely: do not guess a box for it and do not score it. If part of an answer is visible but cut off, mark what is there and say so in the note.',
+    '- Never invent steps that are not in the scheme. Every step you return must be one of the scheme\'s steps.',
+    '- Judge only what the scheme asks for. If a step asks for a statement or a definition, a correct statement earns the mark; do not withhold it because the student also left out a further idea the scheme did not ask for.',
+    '- Be fair before you are strict. A step the student got right earns its marks.',
+    '- 0 <= marksAwarded <= marksTotal for every step.',
+    '- "concept" is the idea the step tests, in at most 4 words, lowercase: "stretching a wire", "parallel combination", "sign convention". Reuse the exact same label for every step that tests the same idea, and never name a step instead of an idea: no "substitution factor", "final answer", "equivalent resistance" or "formula". A whole question should usually produce one concept, two at most.',
+    '- "box" is the rectangle around the student\'s whole answer to that question in the image, in fractions of the image width and height (0 to 1, x and y from the top-left). Be as tight as you can; it is used to draw on the photo.',
+    '- "text" on each step is the student\'s own working, not your explanation.'
+  ].filter(Boolean);
+  let prompt = head.join('\n');
+  if (body.fixNote) prompt += '\n\nYour previous reply had these problems: ' + String(body.fixNote).slice(0, MAX_FIX_NOTE) + '. Correct them and return the whole JSON again.';
+  return prompt;
+}
+
+function schemePrompt() {
+  return [
+    'You are reading an exam question paper, and its marking scheme if the page has one.',
+    'Return JSON only, in exactly this shape:',
+    '{"questions":[{"number":"Q1","text":"the question as printed","marks":2,"scheme":"how the marks split, one line per step, e.g. 1 mark: statement. 1 mark: formula."}]}',
+    'Rules:',
+    '- Copy the question text as printed. Keep it to one or two sentences; drop the sub-parts into the scheme lines.',
+    '- marks is the number printed for that question. If no number is printed, count the marks the scheme adds up to.',
+    '- scheme is the marking scheme for that question if the paper shows one, one line per step, each line starting with the marks it carries.',
+    '- If the page shows questions but no scheme, leave scheme as an empty string.',
+    '- If a question number is printed, keep it exactly.',
+    '- Do not invent questions that are not on the page.'
+  ].join('\n');
+}
+
+/* ---------- upstream ---------- */
+
+function parseJson(text) {
+  let t = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  try { return JSON.parse(t); } catch (e) { /* fall through */ }
+  const a = t.indexOf('{');
+  const b = t.lastIndexOf('}');
+  if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch (e2) { /* fall through */ } }
+  return null;
+}
+
+function callGemini(prompt, imageDataUrl) {
+  const m = /^data:([^;]+);base64,(.*)$/.exec(imageDataUrl || '');
+  if (!m) return Promise.reject(new Error('bad image'));
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: prompt }, { inline_data: { mime_type: m[1], data: m[2] } }] }],
+    generationConfig: { temperature: 0, responseMimeType: 'application/json' }
+  };
+  const url = ENDPOINT + encodeURIComponent(MODEL) + ':generateContent';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), UPSTREAM_TIMEOUT_MS);
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEY },
+    body: JSON.stringify(body),
+    signal: ctrl.signal
+  }).then(async (r) => {
+    clearTimeout(timer);
+    const text = await r.text();
+    if (!r.ok) {
+      const err = new Error('upstream ' + r.status);
+      err.status = r.status;
+      err.body = text;
+      throw err;
+    }
+    const json = JSON.parse(text);
+    const cand = (json.candidates || [])[0] || {};
+    const parts = ((cand.content || {}).parts || []).filter(p => p.text);
+    const out = parts.map(p => p.text).join('');
+    const parsed = parseJson(out);
+    if (!parsed) throw new Error('unparseable reply');
+    return parsed;
+  }).catch((e) => { clearTimeout(timer); throw e; });
+}
+
+/* ---------- request handling ---------- */
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY_BYTES) { reject(Object.assign(new Error('too large'), { code: 413 })); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function checkQuestions(qs) {
+  if (!Array.isArray(qs) || !qs.length) return 'no questions';
+  if (qs.length > MAX_QUESTIONS) return 'too many questions';
+  for (const q of qs) {
+    if (!q || typeof q.text !== 'string' || q.text.length > MAX_QUESTION_CHARS) return 'bad question';
+    if (q.scheme && String(q.scheme).length > MAX_SCHEME_CHARS) return 'scheme too long';
+    const marks = Number(q.marks);
+    if (!isFinite(marks) || marks < 0 || marks > 100) return 'bad marks';
+  }
+  return null;
+}
+
+const server = http.createServer(async (req, res) => {
+  const origin = req.headers.origin;
+  cors(res, origin);
+
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+
+  if (req.method === 'GET' && (req.url === '/health' || req.url === '/')) {
+    return send(res, 200, {
+      ok: true,
+      model: MODEL,
+      key: KEY ? 'set' : 'missing',
+      limits: { perIpPerHour: PER_IP_PER_HOUR, perIpPerDay: PER_IP_PER_DAY, globalPerDay: GLOBAL_PER_DAY, maxImageChars: MAX_IMAGE_CHARS },
+      used: dayCount
+    });
+  }
+
+  if (req.method !== 'POST' || (req.url !== '/api/mark' && req.url !== '/api/scheme')) {
+    return send(res, 404, { ok: false, error: 'not found' });
+  }
+
+  if (!KEY) return send(res, 500, { ok: false, error: 'The service is not configured.' });
+
+  const ip = ipOf(req);
+  const rate = rateOk(ip);
+  if (!rate.ok) {
+    return send(res, 429, { ok: false, error: 'limit', scope: rate.why, limit: rate.limit });
+  }
+  if (!globalOk()) {
+    return send(res, 429, { ok: false, error: 'limit', scope: 'service' });
+  }
+
+  let body;
+  try {
+    const raw = await readBody(req);
+    body = JSON.parse(raw);
+  } catch (e) {
+    return send(res, e.code === 413 ? 413 : 400, { ok: false, error: e.code === 413 ? 'That image is too large for the free service.' : 'Bad request.' });
+  }
+
+  const image = body && body.image;
+  if (typeof image !== 'string' || image.length > MAX_IMAGE_CHARS) {
+    return send(res, 413, { ok: false, error: 'That image is too large for the free service.' });
+  }
+  const mime = (/^data:([^;]+);base64,/.exec(image) || [])[1];
+  if (mime !== 'image/jpeg' && mime !== 'image/png') {
+    return send(res, 415, { ok: false, error: 'Send a JPEG or PNG image.' });
+  }
+
+  try {
+    if (req.url === '/api/mark') {
+      const bad = checkQuestions(body.questions);
+      if (bad) return send(res, 400, { ok: false, error: bad });
+      const data = await callGemini(markPrompt(body), image);
+      return send(res, 200, { ok: true, data });
+    }
+    const data = await callGemini(schemePrompt(), image);
+    return send(res, 200, { ok: true, data });
+  } catch (e) {
+    const status = e.status === 429 ? 429 : e.status === 400 ? 400 : 502;
+    const msg = e.status === 429
+      ? 'The free model quota is used up for now. The app still works on the sample, and on your own key.'
+      : e.name === 'AbortError' ? 'The model took too long.' : 'The marking service could not answer.';
+    return send(res, status, { ok: false, error: msg });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log('paper-forge-proxy on ' + PORT + ', key ' + (KEY ? 'set' : 'MISSING'));
+});

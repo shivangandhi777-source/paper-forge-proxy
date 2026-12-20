@@ -1,0 +1,13 @@
+{
+  "name": "paper-forge-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "One small function that holds a single Gemini key, so a student never sees one.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
