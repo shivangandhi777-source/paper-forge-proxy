@@ -30,8 +30,14 @@ Every one of these is enforced here, in the function, not in the browser:
 | Whole request | 6 MB |
 | Image | 4.5 M base64 characters, JPEG or PNG only |
 | Questions per call | 30 |
-| Calls per IP | 25 an hour, 60 a day |
-| Calls for everyone | 250 a day |
+| Calls per IP | 30 an hour, 100 a day |
+| Calls for everyone | 600 a day |
+
+## Capacity note
+
+These caps are sized for a person, not a script. Thirty marks an hour from one connection is far more than anyone reaches by hand; its only job is to stop a loop. Six hundred marks a day for everyone is about five days of remote judging spread across many judges. The counters live in the function's memory, so on a serverless host they are per instance rather than global: treat them as a strong speed bump, not a hard wall. The hard ceiling on spend is the Google Cloud project itself, which has no billing attached, so it cannot spend anything.
+
+When the service is busy the app says so in plain words, offers the one-click sample sheet so the app can still be seen working, and offers the visitor's own key. It never says "rate limited".
 
 A browser origin check is not access control, so the origin allow-list only decides who can read the reply. The counters decide who can call.
 
