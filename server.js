@@ -14,7 +14,7 @@
 
 const http = require('http');
 
-const PORT = process.env.PORT || 8080;
+const PORT = process.env.PORT || 3000;   // Deployxa routes to 3000 from image-expose
 const KEY = process.env.GEMINI_API_KEY || '';
 const MODEL = 'gemini-flash-lite-latest';
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/';
@@ -52,6 +52,7 @@ function cors(res, origin) {
   }
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Private-Network', 'true');
   res.setHeader('Access-Control-Max-Age', '86400');
 }
 
