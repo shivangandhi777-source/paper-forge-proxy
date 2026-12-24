@@ -66,3 +66,5 @@ curl localhost:8080/health
 ```
 
 Deployed on Deployxa from this repo. `GEMINI_API_KEY` is set as an environment variable there and nowhere else. The key is a separate Google Cloud project from the one on the owner's account, so nothing here can spend his own quota.
+
+Deployed from this repository on every push to main.
