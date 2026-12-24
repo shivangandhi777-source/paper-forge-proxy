@@ -4,7 +4,7 @@ One small function that holds a single Gemini key, so a student never sees or ne
 
 Paper Forge is a static app: [shivangandhi777-source.github.io/paper-forge](https://shivangandhi777-source.github.io/paper-forge/). Without this, every student would have to make a Google AI Studio key and paste it in, which is where a real student stops.
 
-## Three fixed operations
+## Four fixed operations
 
 `POST /api/mark` — mark one page of answers.
 
@@ -16,6 +16,19 @@ Paper Forge is a static app: [shivangandhi777-source.github.io/paper-forge](http
 ```
 
 `POST /api/scheme` — read a question paper and its marking scheme into questions.
+
+`POST /api/review` — read a page a teacher has already marked, and explain each deduction.
+
+```json
+{ "image": "data:image/jpeg;base64,...",
+  "subject": "Physics", "chapter": "Current Electricity",
+  "pageNote": "page 1 of 3", "fixNote": "optional, what was wrong last time" }
+```
+
+No questions and no scheme: the teacher's marks on the page are the scheme. It returns, per
+question, the teacher's own marks, a box around the answer, and one entry per deduction with
+what the student wrote, why it is wrong and how to do it correctly. It is told not to mark the
+page again and not to invent a fault the teacher did not mark.
 
 `POST /api/practice` — write one new question on a named sub-topic, with its scheme, for the practice tab.
 
