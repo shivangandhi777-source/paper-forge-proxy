@@ -32,7 +32,7 @@ page again and not to invent a fault the teacher did not mark.
 
 `POST /api/practice` — write one new question on a named sub-topic, with its scheme, for the practice tab.
 
-`GET /health` — the model name, the limits, and how many calls the service has used today.
+`GET /api/health` — the model name, the limits, and how many calls the service has used today.
 
 There is no parameter for the model, the endpoint, the prompt or the provider, and practice takes no image at all. The server owns all four, so this cannot be used as an open relay to anyone's API.
 
@@ -42,8 +42,8 @@ Every one of these is enforced here, in the function, not in the browser:
 
 | Cap | Value |
 | --- | --- |
-| Whole request | 6 MB |
-| Image | 4.5 M base64 characters, JPEG or PNG only |
+| Whole request | 4 MB |
+| Image | 3 M base64 characters, JPEG or PNG only |
 | Questions per call | 30 |
 | Calls per IP | 30 an hour, 100 a day |
 | Calls for everyone | 600 a day |
@@ -65,6 +65,6 @@ GEMINI_API_KEY=... PORT=8080 npm start
 curl localhost:8080/health
 ```
 
-Deployed on Deployxa from this repo. `GEMINI_API_KEY` is set as an environment variable there and nowhere else. The key is a separate Google Cloud project from the one on the owner's account, so nothing here can spend his own quota.
+Deployed on Vercel from this repo (`vercel.json` and the routes in `api/`), at `paper-forge-proxy.vercel.app`. `GEMINI_API_KEY` is set as an environment variable there and nowhere else. The key is a separate Google Cloud project from the one on the owner's account, so nothing here can spend his own quota.
 
 Deployed from this repository on every push to main.
