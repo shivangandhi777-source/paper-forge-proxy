@@ -159,6 +159,59 @@ const CHAPTER = {
   eq('with nothing to go on the label is left alone rather than guessed', r.json.data.concept, 'arithmetic');
   check('the prompt tells the model to copy the topic exactly', calls[0].prompt.indexOf('copy one line from rule 7 exactly') !== -1);
 
+  /* ---------- marking an answer, with the quote guard ---------- */
+
+  const IDEAS = ['pseudopodia', 'engulf', 'food vacuole', 'intracellular digestion'];
+  const ANSWER = 'It pushes out pseudopodia to engulf the food, and the food sits in a food vacuole where enzymes digest it inside the cell.';
+  const markBody = { chapter: 'Life Processes', concept: 'Nutrition in Amoeba', ideas: IDEAS, answer: ANSWER };
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ credited: [
+    { idea: 1, quote: 'pushes out pseudopodia' },
+    { idea: 2, quote: 'engulf the food' },
+    { idea: 3, quote: 'food vacuole' }
+  ] }));
+  r = await call('/api/viva-mark', markBody);
+  eq('a marked answer answers 200', r.status, 200);
+  eq('the quoted ideas are credited', r.json.data.credited.map((c) => c.idea), ['pseudopodia', 'engulf', 'food vacuole']);
+  eq('each credit carries the words the student used', r.json.data.credited[0].quote, 'pushes out pseudopodia');
+  eq('nothing is thrown away when the quotes are real', r.json.data.rejected, 0);
+  check('the marking prompt carries the ideas', calls[0].prompt.indexOf('3. food vacuole') !== -1);
+  check('the marking prompt carries the answer', calls[0].prompt.indexOf('pushes out pseudopodia') !== -1);
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ credited: [
+    { idea: 1, quote: 'pushes out pseudopodia' },
+    { idea: 4, quote: 'it digests the food inside the cell' }
+  ] }));
+  r = await call('/api/viva-mark', markBody);
+  eq('a quote the student never said is thrown away', r.json.data.credited.map((c) => c.idea), ['pseudopodia']);
+  eq('and it is counted as rejected', r.json.data.rejected, 1);
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ credited: [{ idea: 2, quote: '' }] }));
+  r = await call('/api/viva-mark', markBody);
+  eq('a credit with no quote is thrown away', r.json.data.credited.length, 0);
+  eq('and counted', r.json.data.rejected, 1);
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ credited: [{ idea: 9, quote: 'food vacuole' }] }));
+  r = await call('/api/viva-mark', markBody);
+  eq('an idea that is not in the list is thrown away', r.json.data.credited.length, 0);
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ credited: [{ idea: 1, quote: 'PSEUDOPODIA' }] }));
+  r = await call('/api/viva-mark', markBody);
+  eq('case and punctuation do not break a real quote', r.json.data.credited.map((c) => c.idea), ['pseudopodia']);
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini('not json');
+  r = await call('/api/viva-mark', markBody);
+  eq('a reply that is not JSON is a 502, so the app keeps its own score', r.status, 502);
+
+  r = await call('/api/viva-mark', { ideas: [], answer: 'x' });
+  eq('nothing to mark is a 400', r.status, 400);
+
   /* ---------- the caps ---------- */
 
   calls.length = 0; replyIndex = 0; reply = gemini(TURN);
