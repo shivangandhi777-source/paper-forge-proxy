@@ -210,6 +210,9 @@ const CHAPTER = {
   r = await call('/health', null, { method: 'GET' });
   eq('health still answers', r.status, 200);
   eq('health lists the viva caps', r.json.limits.vivaPerIpPerHour, 60);
+  /* The careful model took 13.4s on 28 Dec 2026. A budget under that would swap it for
+     the fast one on every single turn, silently. */
+  check('the chosen model gets longer than it takes', r.json.limits.vivaFirstTimeoutMs >= 15000, String(r.json.limits.vivaFirstTimeoutMs));
 
   /* ---------- the per-IP bucket ---------- */
 
