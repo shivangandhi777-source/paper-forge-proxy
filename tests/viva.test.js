@@ -131,6 +131,34 @@ const CHAPTER = {
   eq('an unknown model falls back to the default', calls[0].model, 'gemini-flash-lite-latest');
   eq('and the client cannot choose one', calls.length, 1);
 
+  /* ---------- the topic comes from the chapter's list ---------- */
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ question: 'Why does the leaf need to let gas in at all?', kind: 'pushback', concept: 'gas exchange in leaves' }));
+  r = await call('/api/viva', CHAPTER);
+  eq('a reworded topic is snapped to the chapter wording', r.json.data.concept, 'Gas exchange in a leaf');
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ question: 'What happens inside the food vacuole?', kind: 'question', concept: 'digestion of starch' }));
+  r = await call('/api/viva', CHAPTER);
+  eq('a topic named in lower case still lands exactly', r.json.data.concept, 'Digestion of starch');
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ question: 'How does the leaf take in carbon dioxide through the stomata?', kind: 'question', concept: 'something else entirely' }));
+  r = await call('/api/viva', CHAPTER);
+  eq('a label that matches nothing falls back to the topic the question is about', r.json.data.concept, 'Gas exchange in a leaf');
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ question: 'How does the leaf take in carbon dioxide?', kind: 'question' }));
+  r = await call('/api/viva', CHAPTER);
+  eq('a missing topic is filled from the question', r.json.data.concept, 'Gas exchange in a leaf');
+
+  calls.length = 0; replyIndex = 0;
+  reply = gemini(JSON.stringify({ question: 'What is 2 plus 2?', kind: 'question', concept: 'arithmetic' }));
+  r = await call('/api/viva', CHAPTER);
+  eq('with nothing to go on the label is left alone rather than guessed', r.json.data.concept, 'arithmetic');
+  check('the prompt tells the model to copy the topic exactly', calls[0].prompt.indexOf('copy one line from rule 7 exactly') !== -1);
+
   /* ---------- the caps ---------- */
 
   calls.length = 0; replyIndex = 0; reply = gemini(TURN);
